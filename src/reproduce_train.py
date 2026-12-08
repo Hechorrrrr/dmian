@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Reproducible training with resumable, atomic batch checkpoints."""
 import argparse
+from datetime import datetime
 import json
 import subprocess
 import os
@@ -41,9 +42,17 @@ def main():
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--checkpoint-batches', type=int, default=50)
     parser.add_argument('--max-hours', type=float, default=8.0, help='Wall-clock limit from process start.')
+    parser.add_argument('--deadline', help='Absolute ISO 8601 deadline with timezone, preserved across restarts.')
     parser.add_argument('--push-stages', action='store_true', help='Commit and push metrics at phase boundaries and on exit.')
     args = parser.parse_args()
     deadline = time.monotonic() + args.max_hours * 3600
+    if args.deadline:
+        stop_at = datetime.fromisoformat(args.deadline)
+        if stop_at.tzinfo is None:
+            parser.error('deadline must include a timezone offset')
+        remaining = (stop_at - datetime.now(stop_at.tzinfo)).total_seconds()
+        deadline = min(deadline, time.monotonic() + max(0, remaining))
+        print(f'Absolute deadline: {stop_at.isoformat()} (remaining {max(0, remaining):.0f}s)', flush=True)
     if not 1 <= args.epochs <= 100 or args.checkpoint_batches < 1 or args.max_hours <= 0:
         parser.error('epochs must be 1..100; checkpoint-batches and max-hours must be positive')
     run_dir = Path(args.run_dir)
@@ -61,6 +70,9 @@ def main():
     np.random.seed(SEED)
     torch.manual_seed(SEED)
     torch.set_num_threads(1)
+    # Denormal floats caused severe CPU slowdowns in this run. Flush only values
+    # below the normal float32 range; this changes numerical behavior slightly.
+    print(f'CPU flush denormals enabled: {torch.set_flush_denormal(True)}', flush=True)
     trainer = Trainer(args.config)
     # The dataset is generated with a fixed seed before checkpoint RNG is restored.
     config = trainer.config
